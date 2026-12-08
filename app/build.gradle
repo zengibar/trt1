@@ -1,0 +1,33 @@
+plugins { id 'com.android.application' }
+
+def vc = (System.getenv("VERSION_CODE") ?: "1").toInteger()
+
+android {
+    namespace 'de.zengibar.trt1'
+    compileSdk 34
+    defaultConfig {
+        applicationId "de.zengibar.trt1"
+        minSdk 21
+        targetSdk 34
+        versionCode vc
+        versionName "1." + vc
+    }
+    signingConfigs {
+        release {
+            storeFile file(System.getenv("KEYSTORE_FILE") ?: "release.jks")
+            storePassword System.getenv("KEYSTORE_PASSWORD")
+            keyAlias System.getenv("KEY_ALIAS")
+            keyPassword System.getenv("KEY_PASSWORD")
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

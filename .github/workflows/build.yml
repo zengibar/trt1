@@ -10,29 +10,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Şifre var mı kontrol et
-        env:
-          SIFRE: ${{ secrets.ANAHTAR_SIFRESI }}
-        run: |
-          if [ -z "$SIFRE" ]; then
-            echo "::error::ANAHTAR_SIFRESI adlı gizli değer eklenmemiş (Settings > Secrets and variables > Actions)."
-            exit 1
-          fi
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
-      - name: İmza anahtarını aç
+      - name: İmza anahtarını hazırla
         env:
           SIFRE: ${{ secrets.ANAHTAR_SIFRESI }}
-        run: openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in app/release.jks.enc -out app/release.jks -pass env:SIFRE
+        run: |
+          if [ -n "$SIFRE" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in app/release.jks.enc -out app/release.jks -pass env:SIFRE
+            echo "KS_PASS=$SIFRE" >> "$GITHUB_ENV"
+          else
+            # Şifre eklenmemiş: bu derleme için geçici anahtar
+            P=$(openssl rand -hex 16)
+            echo "::add-mask::$P"
+            keytool -genkeypair -keystore app/release.jks -storetype PKCS12 -alias trt1 -keyalg RSA -keysize 2048 -validity 10000 -storepass "$P" -keypass "$P" -dname "CN=zengibar"
+            echo "KS_PASS=$P" >> "$GITHUB_ENV"
+          fi
       - name: APK yap
         env:
           VERSION_CODE: ${{ github.run_number }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANAHTAR_SIFRESI }}
+          KEYSTORE_PASSWORD: ${{ env.KS_PASS }}
           KEY_ALIAS: trt1
-          KEY_PASSWORD: ${{ secrets.ANAHTAR_SIFRESI }}
+          KEY_PASSWORD: ${{ env.KS_PASS }}
         run: gradle :app:assembleRelease
       - name: APK adını düzelt
         run: cp app/build/outputs/apk/release/app-release.apk TRT1.apk

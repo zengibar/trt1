@@ -44,9 +44,10 @@ import java.net.URL;
 public class MainActivity extends Activity {
 
     // TRT 1 resmi canlı yayın adresleri (ilk açılmazsa sıradakini dener)
-    private static final String[] STREAMS = {
-            "https://tv-trt1.medya.trt.com.tr/master.m3u8"
-    };
+    private static final String STREAM = "https://tv-trt1.medya.trt.com.tr/master.m3u8";
+    // Yayın açılmazsa TRT 1'in resmi canlı yayın sayfası
+    private static final String WEB_PAGE = "https://www.trt1.com.tr/canli-izle";
+    private static final String UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36";
 
     // Güncelleme: GitHub'daki son sürüm
     private static final String UPDATE_URL =
@@ -55,7 +56,10 @@ public class MainActivity extends Activity {
     private PlayerView playerView;
     private ExoPlayer player;
     private TextView status;
-    private int streamIndex = 0;
+    private int attempt = 0;
+    private String lastErrors = "";
+    private android.webkit.WebView web;
+    private FrameLayout root;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private long downloadId = -1;
     private BroadcastReceiver downloadReceiver;
@@ -66,7 +70,7 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideSystemBars();
 
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
         playerView = new PlayerView(this);
@@ -93,14 +97,17 @@ public class MainActivity extends Activity {
     }
 
     private void play() {
+        if (attempt >= 2) { openWeb(); return; }
         showStatus("TRT 1 açılıyor…");
         releasePlayer();
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("Referer", "https://www.trtizle.com/");
-        headers.put("Origin", "https://www.trtizle.com");
+        if (attempt == 1) {
+            headers.put("Referer", "https://www.trt1.com.tr/");
+            headers.put("Origin", "https://www.trt1.com.tr");
+        }
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
-                .setUserAgent("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+                .setUserAgent(UA)
                 .setDefaultRequestProperties(headers)
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(15000)
@@ -118,16 +125,68 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPlayerError(PlaybackException error) {
-                streamIndex = (streamIndex + 1) % STREAMS.length;
-                showStatus("Bağlantı kurulamadı.\nTekrar deneniyor…\n\n(" + error.getErrorCodeName() + ")");
-                handler.postDelayed(MainActivity.this::play, 4000);
+                String detail = error.getErrorCodeName();
+                Throwable c = error.getCause();
+                if (c instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                    detail += " " + ((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) c).responseCode;
+                }
+                lastErrors += (attempt + 1) + ": " + detail + "\n";
+                attempt++;
+                showStatus("Bağlantı kurulamadı.\nBaşka yol deneniyor…\n\n" + lastErrors);
+                handler.postDelayed(MainActivity.this::play, 2500);
             }
         });
         HlsMediaSource source = new HlsMediaSource.Factory(http)
-                .createMediaSource(MediaItem.fromUri(Uri.parse(STREAMS[streamIndex])));
+                .createMediaSource(MediaItem.fromUri(Uri.parse(STREAM)));
         player.setMediaSource(source);
         player.setPlayWhenReady(true);
         player.prepare();
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private void openWeb() {
+        releasePlayer();
+        if (web != null) { web.reload(); return; }
+        status.setVisibility(View.GONE);
+        playerView.setVisibility(View.GONE);
+        web = new android.webkit.WebView(this);
+        android.webkit.WebSettings ws = web.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setUserAgentString(UA);
+        ws.setLoadWithOverviewMode(true);
+        ws.setUseWideViewPort(true);
+        web.setBackgroundColor(Color.BLACK);
+        web.setWebChromeClient(new android.webkit.WebChromeClient() {
+            private View full;
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback cb) {
+                full = view;
+                root.addView(view, new FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            }
+            @Override
+            public void onHideCustomView() {
+                if (full != null) { root.removeView(full); full = null; }
+            }
+        });
+        web.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override
+            public void onPageFinished(android.webkit.WebView v, String url) {
+                // Sayfadaki videoyu otomatik başlat ve büyüt
+                v.evaluateJavascript("(function(){var t=0;var i=setInterval(function(){t++;"
+                        + "var vd=document.querySelector('video');"
+                        + "if(vd){vd.muted=false;vd.play&&vd.play();"
+                        + "vd.style.cssText='position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:2147483647;background:#000;object-fit:contain';"
+                        + "document.body.style.overflow='hidden';}"
+                        + "if(t>40)clearInterval(i);},1000);})()", null);
+            }
+        });
+        root.addView(web, 0, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        web.loadUrl(WEB_PAGE);
+        Toast.makeText(this, "Resmi TRT 1 sayfası açılıyor…", Toast.LENGTH_LONG).show();
     }
 
     private void releasePlayer() {
@@ -160,6 +219,7 @@ public class MainActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         // Kumandada OK / Oynat tuşu: yayını yeniden bağla
+        if (web != null) return super.onKeyDown(keyCode, event);
         if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
                 || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) {
             if (player == null || !player.isPlaying()) play();
@@ -171,7 +231,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        play();
+        if (web != null) web.onResume(); else play();
     }
 
     @Override
@@ -179,6 +239,7 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacksAndMessages(null);
         releasePlayer();
+        if (web != null) web.onPause();
     }
 
     @Override

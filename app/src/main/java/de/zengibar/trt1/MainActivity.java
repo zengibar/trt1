@@ -8,7 +8,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
-import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -22,7 +21,17 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.VideoView;
+
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.hls.HlsMediaSource;
+import androidx.media3.ui.PlayerView;
+
+import java.util.HashMap;
+import java.util.Map;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -36,15 +45,15 @@ public class MainActivity extends Activity {
 
     // TRT 1 resmi canlı yayın adresleri (ilk açılmazsa sıradakini dener)
     private static final String[] STREAMS = {
-            "https://tv-trt1.medya.trt.com.tr/master.m3u8",
-            "https://tv-trt1.medya.trt.com.tr/master_720.m3u8"
+            "https://tv-trt1.medya.trt.com.tr/master.m3u8"
     };
 
     // Güncelleme: GitHub'daki son sürüm
     private static final String UPDATE_URL =
             "https://api.github.com/repos/zengibar/trt1/releases/latest";
 
-    private VideoView video;
+    private PlayerView playerView;
+    private ExoPlayer player;
     private TextView status;
     private int streamIndex = 0;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -60,10 +69,11 @@ public class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
-        video = new VideoView(this);
-        FrameLayout.LayoutParams vp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER);
-        root.addView(video, vp);
+        playerView = new PlayerView(this);
+        playerView.setUseController(false);
+        playerView.setKeepScreenOn(true);
+        root.addView(playerView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER));
 
         status = new TextView(this);
         status.setTextColor(Color.WHITE);
@@ -74,36 +84,57 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         setContentView(root);
-
-        video.setOnPreparedListener(mp -> {
-            status.setVisibility(View.GONE);
-            mp.start();
-        });
-        video.setOnInfoListener((mp, what, extra) -> {
-            if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) showStatus("Yükleniyor…");
-            if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) status.setVisibility(View.GONE);
-            return false;
-        });
-        video.setOnErrorListener((mp, what, extra) -> {
-            streamIndex = (streamIndex + 1) % STREAMS.length;
-            showStatus("Bağlantı kurulamadı.\nTekrar deneniyor…");
-            handler.postDelayed(this::play, 3000);
-            return true;
-        });
-        // Yayın biterse/koparsa yeniden başlat
-        video.setOnCompletionListener(mp -> handler.postDelayed(this::play, 1000));
         // Telefonda ekrana dokununca yeniden bağlan
-        root.setOnClickListener(v -> { if (!video.isPlaying()) play(); });
+        View.OnClickListener retry = v -> { if (player == null || !player.isPlaying()) play(); };
+        root.setOnClickListener(retry);
+        playerView.setOnClickListener(retry);
 
-        play();
-        handler.postDelayed(this::checkUpdate, 5000);
+        handler.postDelayed(this::checkUpdate, 8000);
     }
 
     private void play() {
         showStatus("TRT 1 açılıyor…");
-        video.stopPlayback();
-        video.setVideoURI(Uri.parse(STREAMS[streamIndex]));
-        video.requestFocus();
+        releasePlayer();
+
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Referer", "https://www.trtizle.com/");
+        headers.put("Origin", "https://www.trtizle.com");
+        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                .setUserAgent("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36")
+                .setDefaultRequestProperties(headers)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(15000);
+
+        player = new ExoPlayer.Builder(this).build();
+        playerView.setPlayer(player);
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onPlaybackStateChanged(int state) {
+                if (state == Player.STATE_READY) status.setVisibility(View.GONE);
+                else if (state == Player.STATE_BUFFERING) showStatus("Yükleniyor…");
+                else if (state == Player.STATE_ENDED) handler.postDelayed(MainActivity.this::play, 1000);
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                streamIndex = (streamIndex + 1) % STREAMS.length;
+                showStatus("Bağlantı kurulamadı.\nTekrar deneniyor…\n\n(" + error.getErrorCodeName() + ")");
+                handler.postDelayed(MainActivity.this::play, 4000);
+            }
+        });
+        HlsMediaSource source = new HlsMediaSource.Factory(http)
+                .createMediaSource(MediaItem.fromUri(Uri.parse(STREAMS[streamIndex])));
+        player.setMediaSource(source);
+        player.setPlayWhenReady(true);
+        player.prepare();
+    }
+
+    private void releasePlayer() {
+        if (player != null) {
+            player.release();
+            player = null;
+        }
     }
 
     private void showStatus(String text) {
@@ -131,7 +162,7 @@ public class MainActivity extends Activity {
         // Kumandada OK / Oynat tuşu: yayını yeniden bağla
         if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
                 || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) {
-            if (!video.isPlaying()) play();
+            if (player == null || !player.isPlaying()) play();
             return true;
         }
         return super.onKeyDown(keyCode, event);
@@ -140,13 +171,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (video != null && !video.isPlaying()) play();
+        play();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        if (video != null) video.stopPlayback();
+        handler.removeCallbacksAndMessages(null);
+        releasePlayer();
     }
 
     @Override
